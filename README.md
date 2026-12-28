@@ -16,6 +16,7 @@ GitHub Pages är statisk hosting, så det finns ingen server som kan skriva file
 - **Filer:** under ⚙️ Inställningar → *Exportera min data* får du en `.json`-fil med konto och all data. På inloggningssidan kan du importera filen igen, t.ex. på en annan dator eller mobil.
 - Det här är inget skydd mot någon som har tillgång till din webbläsare. Lägg inga känsliga uppgifter i appen. Exportera en backup-fil då och då, eftersom rensad webbläsardata tar bort allt.
 - Vill du ha riktig synk mellan enheter krävs en backend (t.ex. Supabase/Firebase). Datalagret är samlat i `js/app.js` under "Konton & lagring".
+- **Typsnitt:** under Inställningar → *Typsnitt* väljer du bland ca 55 typsnitt (mjuka, serif, handskrift, mono m.fl.). Valet sparas per användare och typsnittet hämtas från Google Fonts först när du väljer det. Lista i `FONT_GROUPS` i `js/data.js`.
 
 ## Anpassa
 - Nya recept från nätet: knappen 🔄 på receptfliken hämtar live från [TheMealDB](https://www.themealdb.com) (gratis, ingen nyckel, receptspråk engelska). Recept med fläsk eller skaldjur sorteras bort i `FORBIDDEN_EN` i `js/data.js`. Kräver internet; offline visas de inbyggda recepten.

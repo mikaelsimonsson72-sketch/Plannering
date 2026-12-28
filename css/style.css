@@ -15,12 +15,13 @@ body[data-theme="easter"]    { --bg:#fffbe6; --accent:#f77fb0; --accent2:#a99bff
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
-  margin: 0; font-family: 'Quicksand', 'Segoe UI', system-ui, sans-serif;
+  margin: 0; font-family: var(--font, 'Quicksand', 'Segoe UI', system-ui, sans-serif);
   background: var(--bg); color: var(--text); min-height: 100vh; line-height: 1.45;
   background-image: radial-gradient(circle at 10% 0%, var(--soft) 0, transparent 40%), radial-gradient(circle at 100% 100%, var(--soft) 0, transparent 35%);
   background-attachment: fixed;
 }
 .hidden { display: none !important; }
+.font-preview { margin: .8rem 0 0; padding: .7rem .9rem; background: var(--soft); border-radius: 14px; font-size: 1.15rem; }
 h1, h2, h3 { margin: 0 0 .5rem; }
 h2 { font-size: 1.4rem; }
 h3 { font-size: 1.1rem; }

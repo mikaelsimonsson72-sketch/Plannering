@@ -30,7 +30,7 @@ const setUsers = u => localStorage.setItem(LS_USERS, JSON.stringify(u));
 const defaults = () => ({
   todos: [], events: [], brain: [],
   lists: { food: [], home: [] }, meals: {}, customRecipes: [], focusLog: {}, favRecipes: [], savedOnline: {}, recipeView: { base: '', n: 0 },
-  settings: { theme: 'auto', pomo: { focus: 25, short: 5, long: 15 } }
+  settings: { theme: 'auto', font: 'Quicksand', pomo: { focus: 25, short: 5, long: 15 } }
 });
 function loadData(u) {
   let raw = {};
@@ -134,6 +134,25 @@ function applyTheme(key) {
     box.appendChild(s);
   }
 }
+/* ---------- Typsnitt ---------- */
+const FONT_MAP = {};
+FONT_GROUPS.forEach(([, items]) => items.forEach(([f, kind, w]) => { FONT_MAP[f] = { kind, w }; }));
+const FONT_FALLBACK = { sans: "'Segoe UI', system-ui, sans-serif", serif: "Georgia, 'Times New Roman', serif", cursive: "'Comic Sans MS', cursive, sans-serif", monospace: "'Courier New', monospace" };
+function applyFont(name) {
+  const f = FONT_MAP[name] ? name : 'Quicksand';
+  const m = FONT_MAP[f];
+  const id = 'font-' + f.replace(/\s+/g, '-');
+  if (m.w >= 0 && f !== 'Quicksand' && !document.getElementById(id)) {
+    const l = document.createElement('link');
+    l.id = id; l.rel = 'stylesheet';
+    l.href = 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(f).replace(/%20/g, '+') + (m.w ? ':wght@400;700' : '') + '&display=swap';
+    document.head.appendChild(l);
+  }
+  document.documentElement.style.setProperty('--font', "'" + f + "', " + FONT_FALLBACK[m.kind]);
+  try { localStorage.setItem('pp_font', f); } catch (e) { /* ignorera */ }
+}
+
+
 
 /* ---------- Kalenderlogik ---------- */
 const TYPES = { exam: '📝 Tentor', school: '🎓 Skolschema', free: '💖 Fritid', todo: '✅ Att göra (deadlines)' };
@@ -574,6 +593,9 @@ views.study = () => {
 
 /* Inställningar */
 views.set = () => `<h2>⚙️ Inställningar</h2><div class="grid">
+  <div class="card"><h3>🔤 Typsnitt</h3><p class="muted small">Välj hur texten ser ut i hela appen. Typsnittet hämtas från nätet första gången du väljer det.</p>
+    <select data-change="font">${FONT_GROUPS.map(([g, items]) => `<optgroup label="${esc(g)}">${items.map(([f]) => `<option value="${esc(f)}"${f === D.settings.font ? ' selected' : ''} style="font-family:'${esc(f)}'">${esc(f)}${f === 'Quicksand' ? ' (standard)' : ''}</option>`).join('')}</optgroup>`).join('')}</select>
+    <p class="font-preview">Så här ser texten ut 💖<br>Åäö – tentaplugg &amp; fika 0123456789</p></div>
   <div class="card"><h3>🎨 Tema</h3><p class="muted small">Automatiskt tema byter utseende efter årstid, påsk, Halloween och jul.</p>
     <select data-change="theme">${opts([['auto', `Automatiskt (nu: ${THEMES[autoTheme()].name})`]].concat(Object.entries(THEMES).map(([k, v]) => [k, v.name])), D.settings.theme)}</select></div>
   <div class="card"><h3>💾 Data i filer</h3><p class="muted small">Din planering sparas i den här webbläsaren under användarnamnet <b>${esc(user)}</b>. Exportera en fil för backup eller för att flytta till en annan enhet.</p>
@@ -597,6 +619,7 @@ function enterApp(name) {
   $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
   $('#whoami').textContent = '👤 ' + name;
   online.list = []; online.seen = {}; online.status = ''; online.loading = false; online.token++;
+  applyFont(D.settings.font);
   tab = 'dash'; pomo.mode = 'focus'; pomo.left = pomoLen('focus'); pomo.count = 0; pomo.task = '';
   render();
 }
@@ -679,6 +702,8 @@ const actions = {
 const changes = {
   meal: el => { const d = el.dataset.day; D.meals[d] = { ...(D.meals[d] || {}), [el.dataset.slot]: el.value.trim() }; save(); },
   theme: el => { D.settings.theme = el.value; save(); render(); },
+  font: el => { D.settings.font = el.value; applyFont(el.value); save(); render(); },
+
   'cal-filter': el => { cal.filter[el.dataset.k] = el.checked; render(); },
   'todo-filter': el => { ui.todoFilter = el.value; render(); },
   'brain-mode': el => { ui.brainMode = el.value; render(); },
@@ -784,6 +809,7 @@ $('#auth-import').addEventListener('change', async e => {
 
 /* ---------- Start ---------- */
 (function init() {
+  applyFont(localStorage.getItem('pp_font') || 'Quicksand');
   applyTheme(autoTheme());
   const s = sessionStorage.getItem(LS_SESSION) || localStorage.getItem(LS_SESSION);
   if (s && getUsers()[s]) enterApp(s); else showAuth();

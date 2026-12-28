@@ -219,3 +219,16 @@ const SV_EN = {
 
 // Fläsk & skaldjur på engelska – recept med dessa ord visas aldrig från nätet
 const FORBIDDEN_EN = /\b(pork|bacon|ham|gammon|pancetta|prosciutto|jam[oó]n|chorizo|sausages?|salami|pepperoni|lard|black pudding|spare ?ribs?|ribs|hock|trotters?|mortadella|guanciale|speck|kielbasa|bratwurst|hot ?dogs?|pigs?|prawns?|shrimps?|crab|crabs|crabmeat|lobster|mussels?|clams?|oysters?|squid|calamari|scallops?|crayfish|langoustines?|cockles|whelks|octopus|seafood|shellfish|scampi|surimi)\b/i;
+
+/* ====== Typsnitt (väljs under Inställningar) ======
+   [familj, typ, flera vikter?]  – typ styr reservtypsnitt. Google Fonts laddas först när de väljs. */
+const FONT_GROUPS = [
+  ['Mjuka & rundade', [['Quicksand', 'sans', 1], ['Nunito', 'sans', 1], ['Fredoka', 'sans', 1], ['Baloo 2', 'sans', 1], ['Comfortaa', 'sans', 1], ['Varela Round', 'sans', 0], ['Mulish', 'sans', 1], ['Poppins', 'sans', 1]]],
+  ['Rena & moderna', [['Montserrat', 'sans', 1], ['Raleway', 'sans', 1], ['Lato', 'sans', 1], ['Open Sans', 'sans', 1], ['Roboto', 'sans', 1], ['Inter', 'sans', 1], ['Work Sans', 'sans', 1], ['Josefin Sans', 'sans', 1], ['Karla', 'sans', 1], ['DM Sans', 'sans', 1], ['Rubik', 'sans', 1]]],
+  ['Lättlästa', [['Lexend', 'sans', 1], ['Atkinson Hyperlegible', 'sans', 1]]],
+  ['Eleganta (serif)', [['Playfair Display', 'serif', 1], ['Merriweather', 'serif', 1], ['Lora', 'serif', 1], ['Crimson Text', 'serif', 1], ['Cormorant Garamond', 'serif', 1], ['EB Garamond', 'serif', 1], ['Libre Baskerville', 'serif', 1], ['Bitter', 'serif', 1]]],
+  ['Handskrift', [['Pacifico', 'cursive', 0], ['Dancing Script', 'cursive', 1], ['Caveat', 'cursive', 1], ['Indie Flower', 'cursive', 0], ['Patrick Hand', 'cursive', 0], ['Shadows Into Light', 'cursive', 0], ['Satisfy', 'cursive', 0], ['Gloria Hallelujah', 'cursive', 0], ['Amatic SC', 'cursive', 1], ['Kalam', 'cursive', 1], ['Courgette', 'cursive', 0]]],
+  ['Lekfulla', [['Chewy', 'cursive', 0], ['Lobster', 'cursive', 0], ['Bubblegum Sans', 'cursive', 0], ['Sniglet', 'cursive', 0]]],
+  ['Skrivmaskin (mono)', [['Space Mono', 'monospace', 1], ['Courier Prime', 'monospace', 1], ['Inconsolata', 'monospace', 1]]],
+  ['Systemtypsnitt (laddas inte från nätet)', [['Segoe UI', 'sans', -1], ['Georgia', 'serif', -1], ['Arial', 'sans', -1], ['Verdana', 'sans', -1], ['Trebuchet MS', 'sans', -1], ['Times New Roman', 'serif', -1], ['Courier New', 'monospace', -1], ['Comic Sans MS', 'cursive', -1]]]
+];
