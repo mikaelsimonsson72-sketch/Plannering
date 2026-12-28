@@ -29,7 +29,7 @@ h3 { font-size: 1.1rem; }
 .center { text-align: center; }
 
 /* Dekor: svävande emojis */
-#decor { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
+#decor { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: -1; }
 #decor span { position: absolute; top: -10%; opacity: .55; animation: fall linear infinite; }
 @keyframes fall { to { transform: translateY(115vh) rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #decor span { animation: none; top: 10%; } }
@@ -191,11 +191,51 @@ main { padding: 0 1.2rem 2rem; max-width: 1200px; margin: 0 auto; }
 .tip b { color: var(--accent); }
 .pep { font-size: 1.15rem; font-weight: 700; color: var(--accent); min-height: 2.5rem; }
 
-#toast { position: fixed; bottom: 20px; left: 50%; transform: translate(-50%, 100px); background: var(--accent); color: var(--on-accent); padding: .7rem 1.2rem; border-radius: 999px; font-weight: 700; transition: transform .3s; z-index: 50; box-shadow: 0 6px 18px rgba(0,0,0,.2); }
-#toast.show { transform: translate(-50%, 0); }
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translate(-50%, 100px); background: var(--accent); color: var(--on-accent); padding: .7rem 1.2rem; border-radius: 999px; font-weight: 700; transition: transform .3s, opacity .3s; opacity: 0; visibility: hidden; z-index: 50; box-shadow: 0 6px 18px rgba(0,0,0,.2); }
+#toast.show { transform: translate(-50%, 0); opacity: 1; visibility: visible; }
 
 @media (max-width: 640px) {
   .cal-cell { min-height: 62px; }
   .cal-cell .chip { font-size: 0; height: 8px; padding: 0; border-radius: 4px; }
   .week { grid-template-columns: repeat(7, 130px); }
+}
+
+/* ====== Mobilanpassning ====== */
+.tag { white-space: nowrap; }
+.cal-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.cal-cell { min-width: 0; }
+.item .t { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  main { padding: 0 .7rem 1.5rem; }
+  .top { padding: .6rem .8rem; }
+  .nav { padding: .2rem .8rem .6rem; }
+  .card { padding: .8rem; border-radius: 16px; }
+  .banner { padding: .9rem 1rem; border-radius: 18px; }
+  .banner h2 { font-size: 1.35rem; }
+  h2 { font-size: 1.25rem; }
+  /* 16 px i falten hindrar att iPhone zoomar in vid fokus */
+  input, select, textarea { font-size: 16px; }
+  /* Rader (att gora, listor): innehallet far bryta over flera rader */
+  .item { flex-wrap: wrap; row-gap: .25rem; }
+  .item .t { flex: 1 1 60%; }
+  .item .icon-btn { margin-left: auto; }
+  .day-item { flex-wrap: wrap; }
+  .cal-cell { padding: 2px; }
+  .cal-cell .more { font-size: .65rem; line-height: 1.1; }
+  .filters label { padding: .2rem .55rem; font-size: .9rem; }
+  /* Veckomeny: smalare dagkolumn sa att faltens text far plats */
+  .meal-table td:first-child { width: 38px; font-size: .85rem; }
+  .meal-table td { padding-right: .25rem; }
+  .meal-table input { padding: .4rem .5rem; }
+  .recipes { grid-template-columns: 1fr; }
+  .grid { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat b { font-size: 1.5rem; }
+  .board { grid-template-columns: 1fr; }
+  .ring { width: 210px; height: 210px; }
+  .ring-in { width: 172px; height: 172px; }
+  #pomo-time { font-size: 2.6rem; }
+  #decor span:nth-child(n+8) { display: none; }
+  #toast { max-width: 92vw; text-align: center; border-radius: 18px; }
 }
