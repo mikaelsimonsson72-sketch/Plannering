@@ -160,6 +160,76 @@ const TYPES = { exam: '📝 Tentor', school: '🎓 Skolschema', free: '💖 Frit
 const cal = { y: new Date().getFullYear(), m: new Date().getMonth(), sel: iso(new Date()), filter: { exam: true, school: true, free: true, todo: true } };
 let calPrefill = null;
 
+/* ---------- Datum och klockslag ur fri text (t.ex. tankar) ---------- */
+const WEEKDAYS = { måndag: 1, mån: 1, tisdag: 2, tis: 2, onsdag: 3, ons: 3, torsdag: 4, tors: 4, fredag: 5, fre: 5, lördag: 6, lör: 6, söndag: 0, sön: 0 };
+const WD_RE = Object.keys(WEEKDAYS).sort((a, b) => b.length - a.length).join('|');
+const MONTH_NAMES = ['januari', 'februari', 'mars', 'april', 'maj', 'juni', 'juli', 'augusti', 'september', 'oktober', 'november', 'december'];
+const MONTH_RE = 'januari|februari|mars|april|maj|juni|juli|augusti|september|oktober|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|okt|nov|dec';
+const NUM_WORDS = { en: 1, ett: 1, två: 2, tre: 3, fyra: 4, fem: 5, sex: 6, sju: 7, åtta: 8, nio: 9, tio: 10 };
+const wordRx = src => new RegExp('(?<![\\p{L}\\d])(?:' + src + ')(?![\\p{L}\\d])', 'iu');
+const hhmm = (h, m) => `${pad(h)}:${pad(m || 0)}`;
+/* "930", "9.30", "14" → "09:30", "09:30", "14:00" (24 timmar). Ogiltigt → "" */
+function normTime(v) {
+  const m = /^(\d{1,2})(?:[:.]?(\d{2}))?$/.exec(String(v || '').trim());
+  if (!m) return '';
+  const h = Number(m[1]), mi = Number(m[2] || 0);
+  return h <= 23 && mi <= 59 ? hhmm(h, mi) : '';
+}
+/* → { title, date: 'YYYY-MM-DD' | '', start: 'HH:MM' | '', end: 'HH:MM' | '' }. title = texten utan datum/tid. */
+function parseWhen(text, now = new Date()) {
+  let t = ` ${text} `, date = '', start = '', end = '';
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const take = (src, fn) => {
+    const m = wordRx(src).exec(t);
+    if (!m || !fn(m)) return false;
+    t = t.slice(0, m.index) + ' ' + t.slice(m.index + m[0].length);
+    return true;
+  };
+  const addDays = n => iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n));
+  const mkDate = (d, mo, y) => {   // saknas år → närmaste kommande datum
+    const yy = y ? (y < 100 ? 2000 + y : y) : today.getFullYear();
+    let dt = new Date(yy, mo, d);
+    if (mo < 0 || mo > 11 || dt.getMonth() !== mo || dt.getDate() !== d) return '';
+    if (!y && dt < today) dt = new Date(yy + 1, mo, d);
+    return iso(dt);
+  };
+  const monthIdx = w => MONTH_NAMES.findIndex(m => m.startsWith(w.toLowerCase().replace('.', '')));
+  const num = x => (x === undefined ? undefined : Number(x));
+  const setTimes = (h1, m1, h2, m2) => {
+    const ok = (h, m = 0) => h >= 0 && h <= 23 && m >= 0 && m <= 59;
+    if (!ok(h1, m1) || (h2 !== undefined && !ok(h2, m2))) return false;
+    start = hhmm(h1, m1); if (h2 !== undefined) end = hhmm(h2, m2);
+    return true;
+  };
+  // klockslag: "kl 9-11", "kl. 14.30", "klockan 8", "14:30", "9:00–10:30"
+  take('(?:kl\\.?|klockan)\\s*(\\d{1,2})(?:[:.](\\d{2}))?\\s*(?:-|–|—|till)\\s*(\\d{1,2})(?:[:.](\\d{2}))?', m => setTimes(num(m[1]), num(m[2]), num(m[3]), num(m[4])))
+    || take('(?:kl\\.?|klockan)\\s*(\\d{1,2})(?:[:.](\\d{2}))?', m => setTimes(num(m[1]), num(m[2])))
+    || take('(\\d{1,2}):(\\d{2})(?:\\s*(?:-|–|—|till)\\s*(\\d{1,2}):(\\d{2}))?', m => setTimes(num(m[1]), num(m[2]), num(m[3]), num(m[4])));
+  // datum: "2026-03-05", "den 5 mars", "15:e jan", "5/3"
+  take('(\\d{4})-(\\d{1,2})-(\\d{1,2})', m => (date = mkDate(+m[3], +m[2] - 1, +m[1])) !== '')
+    || take('(?:den\\s+)?(\\d{1,2})(?::?e)?\\s*(' + MONTH_RE + ')\\.?(?:\\s+(\\d{4}))?', m => (date = mkDate(+m[1], monthIdx(m[2]), m[3] ? +m[3] : 0)) !== '')
+    || take('(\\d{1,2})/(\\d{1,2})(?:/(\\d{2,4}))?(?!\\s*(?:liter|l|dl|cl|ml|kg|g|hg|st|msk|tsk|burk|påse|paket)(?![\\p{L}]))', m => (date = mkDate(+m[1], +m[2] - 1, m[3] ? +m[3] : 0)) !== '');
+  if (!date) {   // "imorgon", "på måndag", "nästa fredag", "om 3 dagar", "nästa vecka"
+    take('i\\s?övermorgon|övermorgon', () => { date = addDays(2); return true; })
+      || take('i\\s?morgon', () => { date = addDays(1); return true; })
+      || take('i\\s?dag', () => { date = addDays(0); return true; })
+      || take('om\\s+(\\d+|' + Object.keys(NUM_WORDS).join('|') + ')\\s+(dag|dagar|vecka|veckor)', m => {
+        const n = /^\d+$/.test(m[1]) ? Number(m[1]) : NUM_WORDS[m[1].toLowerCase()];
+        date = addDays(/^dag/i.test(m[2]) ? n : n * 7); return true;
+      })
+      || take('nästa\\s+vecka', () => { date = addDays(7); return true; })
+      || take('(?:(?:på|till|nästa|kommande)\\s+){0,2}(' + WD_RE + ')\\.?', m => {
+        date = addDays((WEEKDAYS[m[1].toLowerCase()] - today.getDay() + 7) % 7 || 7); return true;
+      });
+  } else take('(?:på\\s+)?(' + WD_RE + ')\\.?', () => true);   // veckodag vid sidan av ett datum behövs inte i titeln
+  const edge = '(?:på|den|kl|klockan|till|vid|i|om|senast|från|med)';
+  let title = t.replace(/\s+/g, ' ').trim()
+    .replace(new RegExp('^(?:' + edge + '\\s+)+', 'iu'), '').replace(new RegExp('(?:\\s+' + edge + ')+$', 'iu'), '')
+    .replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, '');
+  return { title: title || String(text).trim(), date, start, end };
+}
+const timeInput = (name, v) => `<input name="${name}" value="${esc(v || '')}" placeholder="HH:MM" inputmode="numeric" maxlength="5" autocomplete="off" data-change="timefmt" title="Klockslag, 24 timmar (t.ex. 14:30)">`;
+
 function eventsOn(ds) {
   const wd = parse(ds).getDay();
   return D.events.filter(e => e.date === ds || (e.repeat === 'weekly' && e.date < ds && parse(e.date).getDay() === wd))
@@ -240,7 +310,7 @@ function focusStats() {
 const TABS = [['dash', '🏠 Översikt'], ['brain', '🧠 Tankar'], ['cal', '📅 Kalender'], ['todo', '✅ Att göra'],
   ['food', '🛒 Mat & veckan'], ['home', '🧺 Hemmet'], ['rec', '🍲 Recept'], ['study', '📚 Studiezon'], ['set', '⚙️ Inställningar']];
 let tab = 'dash';
-const ui = { cost: {}, busy: {}, priceList: false, todoFilter: 'open', brainMode: 'cat', recQ: '', recTag: '', recFav: false, pep: '' };
+const ui = { cost: {}, busy: {}, priceList: false, editEvent: '', editTodo: '', todoFilter: 'open', brainMode: 'cat', recQ: '', recTag: '', recFav: false, pep: '' };
 
 const views = {};
 
@@ -317,8 +387,9 @@ views.cal = () => {
   const filters = Object.entries(TYPES).map(([k, n]) => `<label style="border-color:var(--${k === 'todo' ? 'todo' : k})"><input type="checkbox" data-change="cal-filter" data-k="${k}"${cal.filter[k] ? ' checked' : ''}> ${n}</label>`).join('');
   const items = dayItems(cal.sel, true);
   const dayList = items.map(it => `<div class="day-item"><span class="dot" style="background:var(--${it.kind})"></span><span class="grow">${it.time ? `<b>${esc(it.time)}${it.ev && it.ev.end ? '–' + esc(it.ev.end) : ''}</b> ` : ''}${esc(it.title)}${it.ev && it.ev.repeat === 'weekly' ? ' <span class="tag">varje vecka</span>' : ''}${it.ev && it.ev.note ? `<br><span class="muted small">${esc(it.ev.note)}</span>` : ''}</span>
-    ${it.ev ? `<button class="icon-btn" data-act="event-del" data-id="${it.id}" title="${it.ev.repeat === 'weekly' ? 'Tar bort hela serien' : 'Ta bort'}">🗑</button>` : '<span class="tag">att göra</span>'}</div>`).join('') || '<p class="muted">Inget inplanerat den här dagen ✨</p>';
-  const pf = calPrefill || {}; calPrefill = null;
+    ${it.ev ? `<button class="icon-btn" data-act="event-edit" data-id="${it.id}" title="Ändra">✏️</button><button class="icon-btn" data-act="event-del" data-id="${it.id}" title="${it.ev.repeat === 'weekly' ? 'Tar bort hela serien' : 'Ta bort'}">🗑</button>` : `<span class="tag">att göra</span><button class="icon-btn" data-act="todo-edit" data-id="${it.id}" title="Ändra">✏️</button>`}</div>`).join('') || '<p class="muted">Inget inplanerat den här dagen ✨</p>';
+  const ed = ui.editEvent ? byId(D.events, ui.editEvent) : null;
+  const pf = ed || calPrefill || {}; calPrefill = null;
   return `<h2>📅 Kalender</h2>
   <div class="filters">${filters}</div>
   <div class="card"><div class="cal-head"><button class="btn small" data-act="cal-prev">◀</button><h3 style="margin:0">${MONTHS[m]} ${y}</h3>
@@ -326,15 +397,16 @@ views.cal = () => {
     <div class="cal-grid">${cells}</div></div>
   <div class="grid" style="margin-top:1rem">
     <div class="card"><h3>${DAYS[dowIdx(parse(cal.sel))]} ${parse(cal.sel).getDate()} ${MONTHS[parse(cal.sel).getMonth()].toLowerCase()}</h3>${dayList}</div>
-    <div class="card"><h3>➕ Ny händelse</h3>
-      <form data-form="event">
+    <div class="card"><h3>${ed ? '✏️ Ändra händelse' : '➕ Ny händelse'}</h3>
+      <form data-form="event">${ed ? `<input type="hidden" name="id" value="${ed.id}">` : ''}
         <label>Titel<input name="title" required value="${esc(pf.title || '')}" placeholder="t.ex. Statistik föreläsning"></label>
-        <div class="row"><label>Datum<input type="date" name="date" required value="${cal.sel}"></label>
-          <label>Typ<select name="type">${opts(Object.entries(TYPES).slice(0, 3), 'school')}</select></label></div>
-        <div class="row"><label>Start<input type="time" name="start"></label><label>Slut<input type="time" name="end"></label>
-          <label>Upprepa<select name="repeat">${opts([['none', 'Aldrig'], ['weekly', 'Varje vecka']], 'none')}</select></label></div>
-        <label>Anteckning (sal, material…)<input name="note"></label>
-        <button class="btn primary wide">Spara i kalendern</button>
+        <div class="row"><label>Datum<input type="date" name="date" required value="${pf.date || cal.sel}"></label>
+          <label>Typ<select name="type">${opts(Object.entries(TYPES).slice(0, 3), pf.type || 'school')}</select></label></div>
+        <div class="row"><label>Start${timeInput('start', pf.start)}</label><label>Slut${timeInput('end', pf.end)}</label>
+          <label>Upprepa<select name="repeat">${opts([['none', 'Aldrig'], ['weekly', 'Varje vecka']], pf.repeat || 'none')}</select></label></div>
+        <label>Anteckning (sal, material…)<input name="note" value="${esc(pf.note || '')}"></label>
+        ${ed && ed.repeat === 'weekly' ? '<p class="muted small">Ändringen gäller hela serien.</p>' : ''}
+        <button class="btn primary wide">${ed ? 'Spara ändringar' : 'Spara i kalendern'}</button>${ed ? '<button type="button" class="btn wide" data-act="edit-cancel" style="margin-top:.4rem">Avbryt</button>' : ''}
       </form><p class="muted small">Tips: Lägg in ditt skolschema som "Varje vecka" – då slipper du skriva in det om och om igen.</p></div>
   </div>`;
 };
@@ -343,17 +415,18 @@ views.cal = () => {
 const TODO_CATS = ['Plugg', 'Hem', 'Fritid', 'Övrigt'], PRIO = [['1', '🔴 Hög'], ['2', '🟡 Medel'], ['3', '🟢 Låg']];
 views.todo = () => {
   const today = iso(new Date()), f = ui.todoFilter;
+  const ed = ui.editTodo ? byId(D.todos, ui.editTodo) : null;
   let list = D.todos.filter(t => f === 'all' || (f === 'open' && !t.done) || (f === 'done' && t.done) || (f === 'today' && !t.done && t.due && t.due <= today));
   list.sort((a, b) => (a.done - b.done) || String(a.prio).localeCompare(String(b.prio)) || (a.due || '9').localeCompare(b.due || '9'));
   const done = D.todos.filter(t => t.done).length, pct = D.todos.length ? Math.round(done / D.todos.length * 100) : 0;
   const rows = list.map(t => `<div class="item${t.done ? ' done' : ''}"><input type="checkbox" data-act="todo-toggle" data-id="${t.id}"${t.done ? ' checked' : ''}>
     <span class="t">${esc(t.text)}</span><span class="tag">${esc(t.cat)}</span>${t.due ? `<span class="tag${!t.done && t.due < today ? ' red' : ''}">📅 ${esc(t.due)}</span>` : ''}
-    <span title="Prioritet">${{ 1: '🔴', 2: '🟡', 3: '🟢' }[t.prio] || ''}</span><button class="icon-btn" data-act="todo-del" data-id="${t.id}">🗑</button></div>`).join('') || '<p class="muted">Inget här – njut! 🌸</p>';
+    <span title="Prioritet">${{ 1: '🔴', 2: '🟡', 3: '🟢' }[t.prio] || ''}</span><button class="icon-btn" data-act="todo-edit" data-id="${t.id}" title="Ändra">✏️</button><button class="icon-btn" data-act="todo-del" data-id="${t.id}">🗑</button></div>`).join('') || '<p class="muted">Inget här – njut! 🌸</p>';
   return `<h2>✅ Att göra</h2>
-  <div class="card"><form data-form="todo"><div class="row"><label style="flex:3 1 220px">Vad ska göras?<input name="text" required></label>
-    <label>Område<select name="cat">${opts(TODO_CATS.map(c => [c, c]), 'Plugg')}</select></label>
-    <label>Prioritet<select name="prio">${opts(PRIO, '2')}</select></label>
-    <label>Senast<input type="date" name="due"></label><button class="btn primary">Lägg till</button></div></form></div>
+  <div class="card">${ed ? '<h3>✏️ Ändra att göra</h3>' : ''}<form data-form="todo">${ed ? `<input type="hidden" name="id" value="${ed.id}">` : ''}<div class="row"><label style="flex:3 1 220px">Vad ska göras?<input name="text" required value="${esc(ed ? ed.text : '')}"></label>
+    <label>Område<select name="cat">${opts(TODO_CATS.map(c => [c, c]), ed ? ed.cat : 'Plugg')}</select></label>
+    <label>Prioritet<select name="prio">${opts(PRIO, ed ? String(ed.prio) : '2')}</select></label>
+    <label>Senast<input type="date" name="due" value="${esc(ed ? ed.due : '')}"></label><button class="btn primary">${ed ? 'Spara' : 'Lägg till'}</button>${ed ? '<button type="button" class="btn" data-act="edit-cancel">Avbryt</button>' : ''}</div></form></div>
   <div class="card" style="margin-top:1rem"><div class="cal-head"><div style="flex:1;min-width:180px"><b>${done} av ${D.todos.length} klara (${pct}%)</b><div class="progress"><div style="width:${pct}%"></div></div></div>
     <select data-change="todo-filter">${opts([['open', 'Ej klara'], ['today', 'Förfaller idag/försenade'], ['done', 'Klara'], ['all', 'Alla']], f)}</select>
     <button class="btn small" data-act="todo-clear">Rensa klara</button></div>${rows}</div>`;
@@ -886,6 +959,9 @@ const actions = {
   'cal-next': () => { cal.m++; if (cal.m > 11) { cal.m = 0; cal.y++; } render(); },
   'cal-today': () => { const n = new Date(); cal.y = n.getFullYear(); cal.m = n.getMonth(); cal.sel = iso(n); render(); },
   'cal-sel': el => { cal.sel = el.dataset.date; render(); },
+  'event-edit': el => { ui.editEvent = el.dataset.id; render(); const f = $('[data-form="event"]'); if (f) f.scrollIntoView({ block: 'center', behavior: 'smooth' }); },
+  'todo-edit': el => { ui.editTodo = el.dataset.id; if (tab !== 'todo') goto('todo'); else { render(); window.scrollTo({ top: 0, behavior: 'smooth' }); } },
+  'edit-cancel': () => { ui.editEvent = ''; ui.editTodo = ''; render(); },
   'event-del': el => {
     const e = byId(D.events, el.dataset.id);
     if (e && (e.repeat !== 'weekly' || confirm('Det här är en återkommande händelse. Ta bort hela serien?'))) { D.events = D.events.filter(x => x.id !== e.id); save(); render(); }
@@ -921,8 +997,12 @@ const actions = {
     D.brain = D.brain.filter(x => x.id !== b.id); save(); toast('Lagd på inköpslistan 🛒'); render();
   },
   'brain-cal': el => {
-    const b = byId(D.brain, el.dataset.id); calPrefill = { title: b.text };
-    D.brain = D.brain.filter(x => x.id !== b.id); save(); goto('cal'); toast('Välj datum och spara händelsen 📅');
+    const b = byId(D.brain, el.dataset.id), w = parseWhen(b.text);   // plockar ut datum och tid ur tanken
+    calPrefill = { title: w.title, date: w.date, start: w.start, end: w.end };
+    if (w.date) { cal.sel = w.date; const dt = parse(w.date); cal.y = dt.getFullYear(); cal.m = dt.getMonth(); }
+    ui.editEvent = '';
+    D.brain = D.brain.filter(x => x.id !== b.id); save(); goto('cal');
+    toast(w.date || w.start ? 'Datum och tid är ifyllda – justera och spara 📅' : 'Välj datum och spara händelsen 📅');
   },
   'rec-shop': el => {
     const r = findRecipe(el.dataset.id); let n = 0;
@@ -950,6 +1030,7 @@ const actions = {
 };
 
 const changes = {
+  timefmt: el => { const v = normTime(el.value); if (el.value.trim() && !v) toast('Skriv klockslag som 14:30 (24 timmar)'); el.value = v; },
   meal: el => { const d = el.dataset.day; D.meals[d] = { ...(D.meals[d] || {}), [el.dataset.slot]: el.value.trim() }; save(); },
   theme: el => { D.settings.theme = el.value; save(); render(); },
   font: el => { D.settings.font = el.value; applyFont(el.value); save(); render(); },
@@ -981,10 +1062,17 @@ const forms = {
     if (tab === 'dash') goto('brain'); else render();
   },
   event: d => {
-    D.events.push({ id: uid(), title: d.title.trim(), date: d.date, type: d.type, start: d.start, end: d.end, repeat: d.repeat, note: d.note.trim() });
+    const rec = { title: d.title.trim(), date: d.date, type: d.type, start: normTime(d.start), end: normTime(d.end), repeat: d.repeat, note: d.note.trim() };
+    const old = d.id ? byId(D.events, d.id) : null;
+    if (old) { Object.assign(old, rec); toast('Händelsen är uppdaterad ✏️'); } else D.events.push({ id: uid(), ...rec });
+    ui.editEvent = '';
     cal.sel = d.date; const dt = parse(d.date); cal.y = dt.getFullYear(); cal.m = dt.getMonth(); save(); render();
   },
-  todo: d => { addTodo(d.text.trim(), d.cat, d.prio, d.due); save(); render(); },
+  todo: d => {
+    const old = d.id ? byId(D.todos, d.id) : null;
+    if (old) { Object.assign(old, { text: d.text.trim(), cat: d.cat, prio: d.prio, due: d.due }); toast('Uppdaterad ✏️'); } else addTodo(d.text.trim(), d.cat, d.prio, d.due);
+    ui.editTodo = ''; save(); render();
+  },
   listadd: d => { addListItem(d.list, d.name.trim(), d.qty.trim(), d.cat); save(); render(); },
   priceedit: d => {
     const e = PRICES[d.list] && PRICES[d.list][Number(d.i)], price = Number(d.price);
