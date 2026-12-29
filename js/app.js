@@ -29,7 +29,7 @@ const setUsers = u => localStorage.setItem(LS_USERS, JSON.stringify(u));
 
 const defaults = () => ({
   todos: [], events: [], brain: [],
-  lists: { food: [], home: [] }, meals: {}, customRecipes: [], focusLog: {}, favRecipes: [], savedOnline: {}, recipeView: { base: '', n: 0 },
+  lists: { food: [], home: [] }, meals: {}, customRecipes: [], focusLog: {}, favRecipes: [], savedOnline: {}, recipeView: { base: '', n: 0 }, prices: { updated: '', food: {}, home: {}, chains: {}, custom: { food: [], home: [] }, manual: { food: {}, home: {} } },
   settings: { theme: 'auto', font: 'Quicksand', pomo: { focus: 25, short: 5, long: 15 } }
 });
 function loadData(u) {
@@ -38,6 +38,7 @@ function loadData(u) {
   const d = defaults();
   const out = { ...d, ...raw };
   out.lists = { ...d.lists, ...(raw.lists || {}) };
+  out.prices = { ...d.prices, ...(raw.prices || {}) };
   out.settings = { ...d.settings, ...(raw.settings || {}) };
   out.settings.pomo = { ...d.settings.pomo, ...(out.settings.pomo || {}) };
   return out;
@@ -239,7 +240,7 @@ function focusStats() {
 const TABS = [['dash', '🏠 Översikt'], ['brain', '🧠 Tankar'], ['cal', '📅 Kalender'], ['todo', '✅ Att göra'],
   ['food', '🛒 Mat & veckan'], ['home', '🧺 Hemmet'], ['rec', '🍲 Recept'], ['study', '📚 Studiezon'], ['set', '⚙️ Inställningar']];
 let tab = 'dash';
-const ui = { todoFilter: 'open', brainMode: 'cat', recQ: '', recTag: '', recFav: false, pep: '' };
+const ui = { cost: {}, busy: {}, priceList: false, todoFilter: 'open', brainMode: 'cat', recQ: '', recTag: '', recFav: false, pep: '' };
 
 const views = {};
 
@@ -363,6 +364,235 @@ const LISTS = {
   food: { title: '🛒 Matinköpslista', cats: FOOD_LIST_CATS, quick: QUICK_FOOD },
   home: { title: '🧺 Hemmainköp', cats: HOME_LIST_CATS, quick: QUICK_HOME }
 };
+/* Ungefärlig kostnad för inköpslista.
+   Lokal prislista = PRICES (data.js) + D.prices.custom (varor som hittats på nätet eller lagts till manuellt).
+   Priserna hämtas från natmat.se och är medelpriset över Coop, ICA, Willys och Hemköp. */
+const AMT = { g: 0.001, hg: 0.1, kg: 1, ml: 0.001, cl: 0.01, dl: 0.1, l: 1, liter: 1 };   // mängd i kg/l
+const CHAINS = { 3: 'Coop', 4: 'ICA', 5: 'Willys', 6: 'Hemköp' };                          // webShopId hos natmat.se
+const CHAIN_DEFAULT = { Coop: 1, ICA: 1, Willys: .91, Hemköp: 1.03 };   // prisnivå per kedja innan första uppdateringen
+const LIDL_VS_ICA = .86;                                                  // Lidl finns inte på natmat.se → uppskattas
+const chainFactors = () => {
+  const c = { ...CHAIN_DEFAULT, ...D.prices.chains };
+  return [...Object.entries(c), ['Lidl (uppskattad)', c.ICA * LIDL_VS_ICA]];
+};
+const lookupMiss = new Set();   // varor som inte gick att hitta (söks inte om i samma session)
+function priceEntry(key, name) {   // → { price, base, pack } | null
+  const nm = name.toLowerCase();
+  const own = D.prices.custom[key].filter(e => nm.includes(e.name)).sort((a, b) => b.name.length - a.name.length)[0];
+  if (own) return own;
+  const hit = PRICES[key].find(p => p[0].test(nm));
+  return hit ? { price: D.prices[key][hit[0].source] ?? D.prices.manual[key][hit[0].source] ?? hit[1], base: hit[2], pack: hit[3] } : null;
+}
+// Känd = finns egen/hittad post, eller korta namn (högst 2 ord) som matchar en inbyggd rad.
+// Längre namn (t.ex. "vegopålägg tomat & basilika") söks upp på natmat.se i stället för att fastna på ett nyckelord.
+function isKnown(key, name) {
+  const nm = name.toLowerCase();
+  if (D.prices.custom[key].some(e => nm.includes(e.name))) return true;
+  return nm.split(/\s+/).filter(w => /\p{L}/u.test(w)).length <= 2 && PRICES[key].some(p => p[0].test(nm));
+}
+function itemPrice(key, x) {
+  const e = priceEntry(key, x.name);
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*([a-zåäö]*)/i.exec(x.qty || '');
+  const n = m ? parseFloat(m[1].replace(',', '.')) : 1, amt = m ? AMT[m[2].toLowerCase()] : undefined;
+  if (!e) return { price: (PRICE_FALLBACK[key][x.cat] ?? 30) * (m && !amt ? Math.max(1, Math.round(n)) : 1), guess: true };
+  const { price, base, pack } = e;
+  let cost = price * pack * (m && !amt ? n : 1);                                  // antal förpackningar
+  if (amt && base !== 'st') cost = price * n * amt;                                // vikt/volym
+  else if (m && !amt && base === 'st' && /^(st)?$/.test(m[2].toLowerCase())) cost = price * n;   // styck
+  return { price: cost, guess: false };
+}
+
+/* ---- Hämta priser från natmat.se (öppet API; butikspriser nära postnumret PRICE_POSTCODE) ---- */
+const NATMAT = 'https://api2.natmat.se/';
+const pricing = { running: false, msg: '' };
+const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
+const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const quantile = (a, q) => [...a].sort((x, y) => x - y)[Math.floor((a.length - 1) * q)];
+const round2 = v => Math.round(v * 100) / 100;
+const SIZE_UNITS = { kg: [1, 'kg'], kilogram: [1, 'kg'], g: [.001, 'kg'], gram: [.001, 'kg'], l: [1, 'l'], litre: [1, 'l'], dl: [.1, 'l'], decilitre: [.1, 'l'], declitre: [.1, 'l'], cl: [.01, 'l'], centilitre: [.01, 'l'], centi: [.01, 'l'],
+  ml: [.001, 'l'], millilitre: [.001, 'l'], p: [1, 'st'], pack: [1, 'st'], pieces: [1, 'st'] };
+function productSize(p) {   // → { kind: 'kg' | 'l' | 'st', n } eller null
+  const m = /^([\d.,]+)\s*([a-z]+)/i.exec(p.size || '') || /(\d+(?:[.,]\d+)?)\s*-?(kg|g|ml|cl|dl|l|pack|p)(?![a-zåäö])/i.exec(p.name || '');
+  const u = m && SIZE_UNITS[m[2].toLowerCase()];
+  return u ? { kind: u[1], n: parseFloat(m[1].replace(',', '.')) * u[0] } : null;
+}
+async function natmatGet(path, params) {
+  const u = new URL(NATMAT + path);
+  for (const [k, v] of Object.entries(params)) if (v) u.searchParams.set(k, v);
+  const r = await fetch(u);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+function chainMins(d) {   // lägsta pris per kedja
+  const m = {};
+  for (const s of (d && d.storePrices) || []) { const c = CHAINS[s.webShopId]; if (c && s.price > 0 && !(m[c] <= s.price)) m[c] = s.price; }
+  return m;
+}
+async function productChains(p) {   // Hemköp saknas nära Växjö → hämtas då utan postnummer
+  let m = {};
+  try { m = chainMins(await natmatGet('Products/' + p.id, { postalCode: PRICE_POSTCODE })); } catch { /* ingen detaljinfo */ }
+  if (!m.Hemköp) try { const h = chainMins(await natmatGet('Products/' + p.id, {})).Hemköp; if (h) m.Hemköp = h; } catch { /* hoppa över */ }
+  return m;
+}
+/* Söker q och returnerar { price (medel över kedjorna, per base-enhet), base, pack, ratios } eller null.
+   Med spec { re, base, pack, def } är enhet och förpackning givna (pristabellen); annars avgörs de av träffarna. */
+async function natmatLookup(q, { re, base, pack, def } = {}) {
+  q = q.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();   // specialtecken (t.ex. &) ger fel hos natmat
+  if (!q) return null;
+  let hits = (await natmatGet('Search/products', { searchText: q, top: 40, postalCode: PRICE_POSTCODE })).filter(p => p.price > 0);
+  if (re) hits = hits.filter(p => re.test(String(p.name).toLowerCase()));
+  else {
+    const w = q.toLowerCase().split(/\s+/).filter(Boolean).map(s => (s.length > 5 ? s.slice(0, -2) : s));
+    hits = hits.filter(p => w.every(x => String(p.name).toLowerCase().includes(x)));
+  }
+  if (!hits.length) return null;
+  const sized = hits.map(p => ({ p, s: productSize(p) }));
+  if (!base) {   // okänd vara: välj enhet efter hur träffarna oftast anges
+    const bulk = sized.filter(x => x.s && x.s.kind !== 'st');
+    base = bulk.length * 2 > sized.length ? bulk[0].s.kind : 'st';
+    pack = base === 'st' ? 1 : round2(median(bulk.filter(x => x.s.kind === base).map(x => x.s.n)));
+  }
+  const unit = ({ p, s }) => (base === 'st'
+    ? (pack === 1 ? p.price : s && s.kind === 'st' && s.n > 1 ? p.price / s.n : NaN)   // styckpris
+    : (s && s.kind !== 'st' ? p.price / s.n : NaN));                                    // pris per kg/l
+  const vals = sized.map(x => ({ ...x, u: unit(x) })).filter(x => x.u > 0);
+  if (vals.length < (re ? 3 : 1)) return null;
+  const us = vals.map(x => x.u);
+  // träffarna blandar basvaror och dyra specialvaror → utgå från den lägre delen
+  const target = base === 'st' && pack === 1 ? median(us) : quantile(us, .3);
+  const reps = [];   // produkter nära målpriset som finns hos minst två kedjor
+  let tried = 0;
+  for (const x of [...vals].sort((a, b) => Math.abs(a.u - target) - Math.abs(b.u - target))) {
+    if (reps.length >= 2 || tried++ >= 4) break;
+    const m = await productChains(x.p);
+    if (Object.keys(m).length >= 2) reps.push({ m, div: x.p.price / x.u });
+  }
+  let price = target; const ratios = {};
+  if (reps.length) {
+    const per = reps.map(r => Object.fromEntries(Object.entries(r.m).map(([c, v]) => [c, v / r.div])));
+    price = mean(per.map(p => mean(Object.values(p))));
+    for (const c of Object.values(CHAINS)) {
+      const v = per.filter(p => p[c]).map(p => p[c] / mean(Object.values(p)));
+      if (v.length) ratios[c] = mean(v);
+    }
+  }
+  if (def && !(price > def * .4 && price < def * 2.5)) return null;   // förkasta orimliga träffar
+  return { price: round2(price), base, pack, ratios };
+}
+/* Okända varor i inköpslistorna: sök på nätet och lägg till i den lokala prislistan.
+   Körs i kö så att flera varor (t.ex. ett helt recept) söks efter varandra. quiet = i bakgrunden när en vara läggs till. */
+let lookupQueue = Promise.resolve();
+function lookupUnknown(key, quiet) {
+  const run = () => doLookupUnknown(key, quiet);
+  return (lookupQueue = lookupQueue.then(run, run));
+}
+async function doLookupUnknown(key, quiet) {
+  if (!D) return 0;
+  const todo = [...new Set(D.lists[key].filter(x => !isKnown(key, x.name)).map(x => x.name.toLowerCase().trim()))]
+    .filter(n => n && (!quiet || !lookupMiss.has(key + n)));
+  if (!todo.length) {
+    if (!quiet) { ui.busy[key] = false; render(); }
+    return 0;
+  }
+  if (!quiet) { ui.busy[key] = true; render(); }
+  let found = 0;
+  for (const name of todo) {
+    if (!D) return found;
+    try {
+      const r = await natmatLookup(name);
+      if (r) {
+        if (!D.prices.custom[key].some(c => c.name === name)) D.prices.custom[key].push({ name, price: r.price, base: r.base, pack: r.pack, auto: true });
+        lookupMiss.delete(key + name); found++;
+      } else lookupMiss.add(key + name);
+    } catch { /* nätverksfel: försök igen nästa gång */ }
+  }
+  if (!D) return found;
+  ui.busy[key] = false; save();
+  // ritar om bara när det behövs (öppen kostnadspanel) och inte mitt i att man skriver
+  if (!quiet || (ui.cost[key] && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement ? document.activeElement.tagName : ''))) render();
+  return found;
+}
+async function updatePrices() {
+  if (pricing.running) return;
+  const jobs = [];
+  Object.keys(PRICES).forEach(k => PRICES[k].forEach(e => jobs.push({ k, e })));
+  Object.keys(D.prices.custom).forEach(k => D.prices.custom[k].filter(c => c.auto).forEach(c => jobs.push({ k, c })));
+  const total = jobs.length, out = { food: {}, home: {} }, ratios = {};
+  let done = 0, ok = 0, failed = 0;
+  lookupMiss.clear(); pricing.running = true; pricing.msg = 'Hämtar priser…'; render();
+  const worker = async () => {
+    while (jobs.length) {
+      const { k, e, c } = jobs.shift();
+      try {
+        const r = e ? await natmatLookup(e[4], { re: e[0], base: e[2], pack: e[3], def: e[1] }) : await natmatLookup(c.name);
+        if (r) {
+          if (e) out[k][e[0].source] = r.price; else Object.assign(c, { price: r.price, base: r.base, pack: r.pack });
+          ok++;
+          for (const [ch, v] of Object.entries(r.ratios)) (ratios[ch] ||= []).push(v);
+        }
+      } catch { failed++; }
+      const el = $('#price-status'); if (el) el.textContent = `Hämtar priser… ${++done}/${total}`;
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  if (failed === total) pricing.msg = 'Kunde inte nå natmat.se. Kontrollera nätverket och försök igen.';
+  else {
+    const chains = Object.fromEntries(Object.entries(ratios).map(([c, a]) => [c, Math.round(mean(a) * 1000) / 1000]));
+    D.prices = { ...D.prices, updated: iso(new Date()), food: out.food, home: out.home, chains };
+    save();
+    const extra = (await lookupUnknown('food')) + (await lookupUnknown('home'));
+    pricing.msg = `Klart! ${ok} av ${total} priser uppdaterades${extra ? `, ${extra} nya varor från inköpslistorna lades till` : ''} (övriga behåller sitt uppskattade pris).`;
+  }
+  pricing.running = false;
+  render();
+}
+function costPanel(key) {
+  const its = D.lists[key].filter(x => !x.done);
+  if (!its.length) return '<div class="tip" style="margin-top:.8rem">Inga varor att räkna på (avprickade varor räknas inte med).</div>';
+  if (ui.busy[key]) return '<div class="tip" style="margin-top:.8rem">🔎 Söker priser på nätet för varor som inte finns i prislistan…</div>';
+  const priced = its.map(x => ({ x, ...itemPrice(key, x) })), sum = priced.reduce((s, p) => s + p.price, 0);
+  const stores = chainFactors().map(([n, f]) => [n, sum * f]).sort((a, b) => a[1] - b[1]);
+  const kr = v => `${Math.round(v)} kr`, line = (l, r, b) => `<div style="display:flex;justify-content:space-between;gap:1rem">${b ? `<b>${l}</b><b>${r}</b>` : `<span>${l}</span><span>${r}</span>`}</div>`;
+  return `<div class="tip" style="margin-top:.8rem"><b>💰 Ungefärlig kostnad: ca ${kr(sum)}</b> <span class="muted small">(${its.length} ej avprickade varor, medelpris)</span>
+    ${stores.map(([n, v], i) => line(n + (i === 0 ? ' – billigast' : ''), 'ca ' + kr(v), i === 0)).join('')}
+    <details style="margin-top:.4rem"><summary class="small">Pris per vara (medelpris)</summary>${priced.map(p => line(esc(p.x.name) + (p.x.qty ? ` <span class="muted">– ${esc(p.x.qty)}</span>` : ''), (p.guess ? '~ ' : '') + kr(p.price))).join('')}</details>
+    <p class="muted small" style="margin:.4rem 0 0">Uppskattning utifrån ${D.prices.updated ? `medelpriset hos Coop, ICA, Willys och Hemköp från natmat.se (nära postnummer ${PRICE_POSTCODE}, uppdaterat ${esc(D.prices.updated)})` : 'inbyggda, uppskattade priser'}. Varje butiks summa räknas med butikens prisnivå mot medelpriset. Inte aktuella hyllpriser. ~ = okänd vara, gissat pris.</p></div>`;
+}
+/* Lokala prislistan (Inställningar) */
+function priceListHtml() {
+  const fmt = v => String(round2(v)).replace('.', ',');
+  const per = b => `kr/${b}`;
+  const packTxt = (b, pk) => (b === 'st' ? (pk > 1 ? `${fmt(pk)} st` : '') : `${fmt(pk)} ${b}`);
+  const rows = [];
+  [['food', 'Mat'], ['home', 'Hem']].forEach(([key, label]) => {
+    D.prices.custom[key].forEach((c, i) => rows.push(`<tr><td>${esc(c.name)}</td><td>${label}</td><td>${fmt(c.price)} ${per(c.base)}</td><td>${packTxt(c.base, c.pack)}</td><td class="muted">${c.auto ? 'natmat.se' : 'egen'}</td>
+      <td><button class="icon-btn" title="Ta bort" data-act="price-del" data-list="${key}" data-i="${i}">🗑</button></td></tr>`));
+  });
+  [['food', 'Mat'], ['home', 'Hem']].forEach(([key, label]) => PRICES[key].forEach(([re, def, base, pack, q], i) => {
+    const p = D.prices[key][re.source], man = D.prices.manual[key][re.source];
+    if (p !== undefined) {   // hämtat från natmat.se → kan inte ändras manuellt
+      rows.push(`<tr><td>${esc(q)}</td><td>${label}</td><td>${fmt(p)} ${per(base)}</td><td>${packTxt(base, pack)}</td><td class="muted">natmat.se</td><td></td></tr>`);
+      return;
+    }
+    rows.push(`<tr><td>${esc(q)}</td><td>${label}</td>
+      <td><form data-form="priceedit" style="display:flex;gap:.3rem;align-items:center"><input type="hidden" name="list" value="${key}"><input type="hidden" name="i" value="${i}">
+        <input name="price" type="number" step="0.01" min="0" required value="${round2(man ?? def)}" style="width:5.5rem" aria-label="Pris för ${esc(q)}"><span class="small">${per(base)}</span><button class="icon-btn" style="opacity:1" title="Spara pris">💾</button></form></td>
+      <td>${packTxt(base, pack)}</td><td class="muted">${man === undefined ? 'uppskattat' : 'uppskattat (ändrat av dig)'}</td>
+      <td>${man === undefined ? '' : `<button class="icon-btn" title="Återställ till uppskattat pris" data-act="price-reset" data-list="${key}" data-i="${i}">↩</button>`}</td></tr>`);
+  }));
+  const th = 'text-align:left;font-size:.85rem;color:var(--muted)';
+  return `<div style="margin-top:.8rem"><h4>📋 Lokal prislista</h4>
+    <p class="muted small">Pris per enhet (medel över Coop, ICA, Willys och Hemköp när de är hämtade). Uppskattade priser kan du ändra själv och spara med 💾. Priser från natmat.se är låsta och uppdateras med knappen Uppdatera priser. Förpackning = vad en vanlig förpackning innehåller, används när antal saknas. Egna varor går före inbyggda och skrivs aldrig över av uppdateringen.</p>
+    <form data-form="priceadd"><div class="row">
+      <label style="flex:2 1 140px">Vara<input name="name" required placeholder="t.ex. vegoskivor"></label>
+      <label>Pris (kr)<input name="price" type="number" step="0.01" min="0" required></label>
+      <label>Per<select name="base"><option value="st">st</option><option value="kg">kg</option><option value="l">l</option></select></label>
+      <label>Förpackning<input name="pack" type="number" step="0.01" min="0" placeholder="1"></label>
+      <label>Lista<select name="list"><option value="food">Mat</option><option value="home">Hem</option></select></label>
+      <button class="btn primary">+ Lägg till</button></div></form>
+    <div style="overflow:auto;max-height:26rem;margin-top:.6rem"><table style="width:100%;border-collapse:collapse;font-size:.9rem">
+      <tr><th style="${th}">Vara</th><th style="${th}">Lista</th><th style="${th}">Pris</th><th style="${th}">Förpackning</th><th style="${th}">Källa</th><th></th></tr>${rows.join('')}</table></div></div>`;
+}
 function listCard(key) {
   const L = LISTS[key], items = D.lists[key];
   const groups = L.cats.map((c, i) => {
@@ -377,8 +607,10 @@ function listCard(key) {
       <label>Avdelning<select name="cat">${opts(L.cats.map((c, i) => [i, c]), L.cats.length - 1)}</select></label><button class="btn primary">+</button></div></form>
     <div class="quick">${L.quick.map(([n, c]) => `<button class="btn" data-act="list-quick" data-list="${key}" data-name="${esc(n)}" data-cat="${c}">+ ${esc(n)}</button>`).join('')}</div>
     ${groups || '<p class="muted">Listan är tom.</p>'}
-    <div class="row" style="margin-top:.8rem"><button class="btn small" data-act="list-clear-done" data-list="${key}">Ta bort avprickade</button>
-      <button class="btn small danger" data-act="list-clear-all" data-list="${key}">Töm listan</button></div></div>`;
+    <div class="row" style="margin-top:.8rem"><button class="btn small" data-act="list-cost" data-list="${key}">💰 ${ui.cost[key] ? 'Dölj kostnad' : 'Beräkna kostnad'}</button>
+      <button class="btn small" data-act="list-clear-done" data-list="${key}">Ta bort avprickade</button>
+      <button class="btn small danger" data-act="list-clear-all" data-list="${key}">Töm listan</button></div>
+    ${ui.cost[key] ? costPanel(key) : ''}</div>`;
 }
 views.food = () => {
   const rows = DAYS.map((d, i) => { const m = D.meals[i] || {};
@@ -598,6 +830,11 @@ views.set = () => `<h2>⚙️ Inställningar</h2><div class="grid">
     <p class="font-preview">Så här ser texten ut 💖<br>Åäö – tentaplugg &amp; fika 0123456789</p></div>
   <div class="card"><h3>🎨 Tema</h3><p class="muted small">Automatiskt tema byter utseende efter årstid, påsk, Halloween och jul.</p>
     <select data-change="theme">${opts([['auto', `Automatiskt (nu: ${THEMES[autoTheme()].name})`]].concat(Object.entries(THEMES).map(([k, v]) => [k, v.name])), D.settings.theme)}</select></div>
+  <div class="card" style="grid-column:1/-1"><h3>💰 Priser för inköpslistor</h3><p class="muted small">Kostnadsberäkningen räknar med medelpriset hos Coop, ICA, Willys och Hemköp från natmat.se (butiker nära postnummer ${PRICE_POSTCODE}, Växjö). ${D.prices.updated ? `Senast uppdaterade: <b>${esc(D.prices.updated)}</b>.` : 'Inte uppdaterade än – just nu används inbyggda, uppskattade priser.'} Varor i inköpslistan som saknas i prislistan söks upp automatiskt.</p>
+    <button class="btn primary" data-act="prices-update"${pricing.running ? ' disabled' : ''}>🔄 Uppdatera priser</button>
+    <button class="btn" data-act="prices-show">${ui.priceList ? '🙈 Dölj lokala prislistan' : '📋 Visa lokala prislistan'}</button>
+    <p id="price-status" class="muted small">${esc(pricing.msg)}</p>
+    ${ui.priceList ? priceListHtml() : ''}</div>
   <div class="card"><h3>💾 Data i filer</h3><p class="muted small">Din planering sparas i den här webbläsaren under användarnamnet <b>${esc(user)}</b>. Exportera en fil för backup eller för att flytta till en annan enhet.</p>
     <button class="btn primary" data-act="export">Exportera min data</button>
     <p><label>Importera fil (ersätter nuvarande data)<input type="file" accept=".json,application/json" data-change="import"></label></p></div>
@@ -632,7 +869,9 @@ function showAuth() {
 const addTodo = (text, cat, prio, due) => D.todos.push({ id: uid(), text, cat: cat || 'Övrigt', prio: prio || '2', due: due || '', done: false });
 const addListItem = (key, name, qty, cat) => {
   if (D.lists[key].some(x => !x.done && x.name.toLowerCase() === name.toLowerCase())) return false;
-  D.lists[key].push({ id: uid(), name, qty: qty || '', cat: Number(cat), done: false }); return true;
+  D.lists[key].push({ id: uid(), name, qty: qty || '', cat: Number(cat), done: false });
+  lookupUnknown(key, true);   // okänd vara → sök pris på natmat.se och lägg i den lokala prislistan
+  return true;
 };
 const byId = (arr, id) => arr.find(x => x.id === id);
 
@@ -657,6 +896,17 @@ const actions = {
   'list-toggle': el => { byId(D.lists[el.dataset.list], el.dataset.id).done = el.checked; save(); render(); },
   'list-del': el => { D.lists[el.dataset.list] = D.lists[el.dataset.list].filter(x => x.id !== el.dataset.id); save(); render(); },
   'list-quick': el => { addListItem(el.dataset.list, el.dataset.name, '', el.dataset.cat); save(); render(); },
+  'prices-update': () => { updatePrices(); },
+  'prices-show': () => { ui.priceList = !ui.priceList; render(); },
+  'price-reset': el => { delete D.prices.manual[el.dataset.list][PRICES[el.dataset.list][Number(el.dataset.i)][0].source]; save(); render(); },
+  'price-del': el => { D.prices.custom[el.dataset.list].splice(Number(el.dataset.i), 1); save(); render(); },
+  'list-cost': async el => {
+    const key = el.dataset.list;
+    ui.cost[key] = !ui.cost[key];
+    if (ui.cost[key]) ui.busy[key] = true;
+    render();
+    if (ui.cost[key]) await lookupUnknown(key);
+  },
   'list-clear-done': el => { D.lists[el.dataset.list] = D.lists[el.dataset.list].filter(x => !x.done); save(); render(); },
   'list-clear-all': el => { if (confirm('Tömma hela listan?')) { D.lists[el.dataset.list] = []; save(); render(); } },
   'meals-clear': () => { if (confirm('Rensa hela veckomenyn?')) { D.meals = {}; save(); render(); } },
@@ -736,6 +986,19 @@ const forms = {
   },
   todo: d => { addTodo(d.text.trim(), d.cat, d.prio, d.due); save(); render(); },
   listadd: d => { addListItem(d.list, d.name.trim(), d.qty.trim(), d.cat); save(); render(); },
+  priceedit: d => {
+    const e = PRICES[d.list] && PRICES[d.list][Number(d.i)], price = Number(d.price);
+    if (!e || D.prices[d.list][e[0].source] !== undefined || !(price >= 0)) return;   // natmat-priser är låsta
+    D.prices.manual[d.list][e[0].source] = price;
+    save(); render(); toast('Priset är sparat 💰');
+  },
+  priceadd: d => {
+    const name = d.name.trim().toLowerCase(), list = D.prices.custom[d.list];
+    if (!name) return;
+    const e = { name, price: Number(d.price) || 0, base: d.base, pack: Number(d.pack) || 1 }, i = list.findIndex(c => c.name === name);
+    if (i >= 0) list[i] = e; else list.push(e);
+    save(); render(); toast('Varan är sparad i prislistan 💰');
+  },
   recipe: d => {
     const ing = d.ing.split('\n').map(s => s.trim()).filter(Boolean).map(s => [s, '', 6]);
     D.customRecipes.push({ id: uid(), custom: true, title: d.title.trim(), emoji: '🍽️', time: d.time, cost: Number(d.cost) || 0, tags: ['Eget'], ing, steps: d.steps.split('\n').map(s => s.trim()).filter(Boolean) });

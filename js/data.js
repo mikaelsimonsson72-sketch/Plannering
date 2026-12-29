@@ -151,6 +151,80 @@ const HOME_LIST_CATS = ['🧼 Städ', '🛁 Badrum', '🍽️ Kök', '🧺 Tvät
 
 const QUICK_FOOD = [['Ägg', 1], ['Mjölk', 1], ['Pasta', 3], ['Ris', 3], ['Havregryn', 3], ['Bananer', 0], ['Gurka', 0], ['Kycklingfilé', 2], ['Bröd', 5], ['Fryst spenat', 4]];
 const QUICK_HOME = [['Toalettpapper', 1], ['Diskmedel', 2], ['Tvättmedel', 3], ['Hushållspapper', 2], ['Sopsäckar', 4], ['Allrengöring', 0], ['Glödlampa', 4]];
+// Ungefärliga priser (kr, ICA-nivå) för kostnadsuppskattning av inköpslistor. Kan uppdateras från natmat.se (Inställningar).
+// [namnmönster, pris per enhet, enhet ('kg' | 'l' | 'st'), storlek på en förpackning i den enheten, sökord på natmat.se]
+const PRICES = {
+  food: [
+    [/kokosmjölk|kokosgrädde/, 20, 'st', 1, 'kokosmjölk'],
+    [/havre(mjölk|dryck)|sojadryck|mandeldryck/, 22, 'l', 1, 'havredryck'],
+    [/fryst|frysta/, 40, 'kg', 0.5, 'frysta grönsaker'],
+    [/(?<!på)ägg/, 3.3, 'st', 12, 'ägg'],
+    [/grädde|creme fraiche|crème fraîche/, 45, 'l', 0.25, 'matlagningsgrädde'],
+    [/mjölk/, 15, 'l', 1, 'mjölk'],
+    [/yoghurt|filmjölk|\bfil\b/, 25, 'l', 1, 'filmjölk'],
+    [/kvarg|skyr|keso|cottage/, 45, 'kg', 0.5, 'kvarg'],
+    [/smör/, 100, 'kg', 0.5, 'smör'],
+    [/margarin|bregott/, 60, 'kg', 0.5, 'margarin'],
+    [/fetaost|ädelost|\bost\b|cheddar|mozzarella|parmesan|halloumi|feta/, 110, 'kg', 0.4, 'riven ost'],
+    [/kyckling/, 120, 'kg', 0.7, 'kycklingfilé'],
+    [/färs/, 110, 'kg', 0.5, 'nötfärs'],
+    [/lax|torsk|sej|fisk/, 180, 'kg', 0.4, 'laxfilé'],
+    [/tonfisk/, 20, 'st', 1, 'tonfisk'],
+    [/pasta|spaghetti|makaroner|penne|fusilli|tagliatelle/, 28, 'kg', 0.5, 'pasta'],
+    [/\bris\b|basmati|jasmin/, 30, 'kg', 1, 'basmatiris'],
+    [/havregryn/, 20, 'kg', 1, 'havregryn'],
+    [/müsli|flingor|cornflakes|granola/, 50, 'kg', 0.75, 'müsli'],
+    [/mjöl/, 15, 'kg', 2, 'vetemjöl'],
+    [/socker/, 18, 'kg', 1, 'strösocker'],
+    [/krossade|passata|hackade tomater|tomatpuré/, 12, 'st', 1, 'krossade tomater'],
+    [/bönor|kikärt|linser|majs/, 14, 'st', 1, 'kidneybönor'],
+    [/bröd|limpa|tortilla|pita|naan|fralla/, 30, 'st', 1, 'bröd'],
+    [/vitlök/, 8, 'st', 1, 'vitlök'],
+    [/lök/, 20, 'kg', 0.5, 'gul lök'],
+    [/tomat/, 40, 'kg', 0.5, 'tomater'],
+    [/gurka/, 15, 'st', 1, 'gurka'],
+    [/banan/, 3.5, 'st', 5, 'bananer'],
+    [/äpple|äpplen|päron/, 5, 'st', 4, 'äpplen'],
+    [/apelsin|citron|lime|clementin|mandarin/, 6, 'st', 1, 'apelsin'],
+    [/potatis/, 18, 'kg', 2, 'potatis'],
+    [/morot|morötter/, 15, 'kg', 1, 'morötter'],
+    [/paprika/, 14, 'st', 1, 'paprika'],
+    [/broccoli|blomkål|zucchini|squash|spenat/, 25, 'st', 1, 'broccoli'],
+    [/aubergine|sallad|avokado/, 18, 'st', 1, 'aubergine'],
+    [/svamp|champinjon/, 80, 'kg', 0.25, 'champinjoner'],
+    [/ingefära/, 80, 'kg', 0.1, 'ingefära'],
+    [/kaffe/, 150, 'kg', 0.45, 'bryggkaffe'],
+    [/olja|olivolja/, 60, 'l', 0.5, 'rapsolja'],
+    [/juice|läsk|dricka|vatten/, 20, 'l', 1.5, 'apelsinjuice'],
+    [/nötter|mandel|cashew|valnöt/, 150, 'kg', 0.2, 'mandel'],
+    [/choklad|godis/, 25, 'st', 1, 'mjölkchoklad'],
+    [/chips|glass/, 35, 'st', 1, 'chips'],
+    [/tofu|hummus/, 28, 'st', 1, 'tofu'],
+    [/buljong|salt|peppar|krydd|kanel|kummin|gurkmeja|paprikapulver|\bte\b|honung|sylt/, 25, 'st', 1, 'buljong']
+  ],
+  home: [
+    [/toalettpapper|wc-papper/, 70, 'st', 1, 'toalettpapper'],
+    [/hushållspapper|kökspapper/, 45, 'st', 1, 'hushållspapper'],
+    [/diskmaskin|maskindisk/, 80, 'st', 1, 'diskmaskinstabletter'],
+    [/diskmedel/, 35, 'st', 1, 'diskmedel'],
+    [/sköljmedel/, 35, 'st', 1, 'sköljmedel'],
+    [/tvättmedel/, 70, 'st', 1, 'tvättmedel'],
+    [/sopsäck|soppåse|påsar/, 35, 'st', 1, 'soppåsar'],
+    [/wc|toalettrengöring/, 30, 'st', 1, 'toalettrengöring'],
+    [/allrengöring|rengöring|städ|spray/, 35, 'st', 1, 'allrengöring'],
+    [/disktrasa|disksvamp|svamp|trasa/, 25, 'st', 1, 'disktrasa'],
+    [/glödlampa|lampa|led/, 40, 'st', 1, 'glödlampa'],
+    [/batteri/, 60, 'st', 1, 'batteri'],
+    [/tandkräm|tandborste/, 32, 'st', 1, 'tandkräm'],
+    [/tvål|duschkräm|schampo|balsam|deodorant/, 35, 'st', 1, 'tvål'],
+    [/bindor|tampong|mensskydd/, 45, 'st', 1, 'bindor'],
+    [/plåster/, 40, 'st', 1, 'plåster']
+  ]
+};
+// Postnummer som natmat.se använder för butikspriser (ICA Kvantum Teleborg, Växjö)
+const PRICE_POSTCODE = '35222';
+// Gissat pris (kr) för varor som inte känns igen, per avdelning
+const PRICE_FALLBACK = { food: [25, 25, 70, 25, 30, 30, 30], home: [40, 40, 40, 50, 40] };
 
 // Ord som tyder på fläsk/skaldjur – varnar vid egna recept
 const FORBIDDEN = /fläsk|bacon|skinka|korv|chorizo|prosciutto|salami|pancetta|sidfläsk|karré|revben|räk|skaldjur|mussl|krabb|hummer|kräft|scampi|ostron|bläckfisk|surimi|kokt skink/i;
