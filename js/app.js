@@ -507,17 +507,30 @@ async function productChains(p) {   // Hemköp saknas nära Växjö → hämtas 
   if (!m.Hemköp) try { const h = chainMins(await natmatGet('Products/' + p.id, {})).Hemköp; if (h) m.Hemköp = h; } catch { /* hoppa över */ }
   return m;
 }
-/* Söker q och returnerar { price (medel över kedjorna, per base-enhet), base, pack, ratios } eller null.
+const stem = s => (s.length > 5 ? s.slice(0, -2) : s);
+const natmatFind = async t => (await natmatGet('Search/products', { searchText: t, top: 40, postalCode: PRICE_POSTCODE })).filter(p => p.price > 0);
+/* Smart sökning: natmat kräver att alla ord finns i produktnamnet. Ger det inga träffar (t.ex. "pålägg grillad kyckling" – ordet
+   pålägg står sällan i namnet) söks delar och sammansättningar ("grillad kyckling", "kycklingpålägg") och de träffar behålls som
+   matchar flest av orden. */
+async function smartHits(ws, first) {
+  const st = ws.map(stem), score = p => { const n = String(p.name).toLowerCase(); return st.filter(x => n.includes(x)).length; };
+  const full = first.filter(p => score(p) === ws.length);
+  if (full.length || ws.length < 2) return full;
+  const qs = ws.length > 2 ? ws.map((_, i) => ws.filter((_, j) => j !== i).join(' ')) : [ws.join(''), ws[1] + ws[0]];
+  const got = await Promise.allSettled(qs.map(natmatFind));
+  if (got.every(g => g.status === 'rejected')) throw got[0].reason;
+  const pool = [...new Map(got.filter(g => g.status === 'fulfilled').flatMap(g => g.value).map(p => [p.id, p])).values()];
+  const best = Math.max(0, ...pool.map(score));
+  return best >= Math.max(2, ws.length - 1) ? pool.filter(p => score(p) === best) : [];
+}
+/* Söker q och returnerar { price (medel över kedjorna, per base-enhet), base, pack, ratios, alts } eller null.
    Med spec { re, base, pack, def } är enhet och förpackning givna (pristabellen); annars avgörs de av träffarna. */
 async function natmatLookup(q, { re, base, pack, def } = {}) {
   q = q.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();   // specialtecken (t.ex. &) ger fel hos natmat
   if (!q) return null;
-  let hits = (await natmatGet('Search/products', { searchText: q, top: 40, postalCode: PRICE_POSTCODE })).filter(p => p.price > 0);
+  let hits = await natmatFind(q);
   if (re) hits = hits.filter(p => re.test(String(p.name).toLowerCase()));
-  else {
-    const w = q.toLowerCase().split(/\s+/).filter(Boolean).map(s => (s.length > 5 ? s.slice(0, -2) : s));
-    hits = hits.filter(p => w.every(x => String(p.name).toLowerCase().includes(x)));
-  }
+  else hits = await smartHits(q.toLowerCase().split(/\s+/).filter(Boolean), hits);
   if (!hits.length) return null;
   const sized = hits.map(p => ({ p, s: productSize(p) }));
   if (!base) {   // okänd vara: välj enhet efter hur träffarna oftast anges
@@ -533,6 +546,8 @@ async function natmatLookup(q, { re, base, pack, def } = {}) {
   const us = vals.map(x => x.u);
   // träffarna blandar basvaror och dyra specialvaror → utgå från den lägre delen
   const target = base === 'st' && pack === 1 ? median(us) : quantile(us, .3);
+  const alts = [...new Map([...vals].sort((a, b) => Math.abs(a.u - target) - Math.abs(b.u - target)).map(x => [x.p.name + x.p.size, x.p])).values()]
+    .slice(0, 3).map(p => ({ name: p.name, brand: p.brand, size: p.size, price: round2(p.price) }));   // några alternativ att visa i prislistan
   const reps = [];   // produkter nära målpriset som finns hos minst två kedjor
   let tried = 0;
   for (const x of [...vals].sort((a, b) => Math.abs(a.u - target) - Math.abs(b.u - target))) {
@@ -550,7 +565,7 @@ async function natmatLookup(q, { re, base, pack, def } = {}) {
     }
   }
   if (def && !(price > def * .4 && price < def * 2.5)) return null;   // förkasta orimliga träffar
-  return { price: round2(price), base, pack, ratios };
+  return { price: round2(price), base, pack, ratios, alts };
 }
 /* Okända varor i inköpslistorna: sök på nätet och lägg till i den lokala prislistan.
    Körs i kö så att flera varor (t.ex. ett helt recept) söks efter varandra. quiet = i bakgrunden när en vara läggs till. */
@@ -574,7 +589,7 @@ async function doLookupUnknown(key, quiet) {
     try {
       const r = await natmatLookup(name);
       if (r) {
-        if (!D.prices.custom[key].some(c => c.name === name)) D.prices.custom[key].push({ name, price: r.price, base: r.base, pack: r.pack, auto: true });
+        if (!D.prices.custom[key].some(c => c.name === name)) D.prices.custom[key].push({ name, price: r.price, base: r.base, pack: r.pack, alts: r.alts, auto: true });
         lookupMiss.delete(key + name); found++;
       } else lookupMiss.add(key + name);
     } catch { /* nätverksfel: försök igen nästa gång */ }
@@ -599,7 +614,7 @@ async function updatePrices() {
       try {
         const r = e ? await natmatLookup(e[4], { re: e[0], base: e[2], pack: e[3], def: e[1] }) : await natmatLookup(c.name);
         if (r) {
-          if (e) out[k][e[0].source] = r.price; else Object.assign(c, { price: r.price, base: r.base, pack: r.pack });
+          if (e) out[k][e[0].source] = r.price; else Object.assign(c, { price: r.price, base: r.base, pack: r.pack, alts: r.alts });
           ok++;
           for (const [ch, v] of Object.entries(r.ratios)) (ratios[ch] ||= []).push(v);
         }
@@ -638,7 +653,7 @@ function priceListHtml() {
   const packTxt = (b, pk) => (b === 'st' ? (pk > 1 ? `${fmt(pk)} st` : '') : `${fmt(pk)} ${b}`);
   const rows = [];
   [['food', 'Mat'], ['home', 'Hem']].forEach(([key, label]) => {
-    D.prices.custom[key].forEach((c, i) => rows.push(`<tr><td>${esc(c.name)}</td><td>${label}</td><td>${fmt(c.price)} ${per(c.base)}</td><td>${packTxt(c.base, c.pack)}</td><td class="muted">${c.auto ? 'natmat.se' : 'egen'}</td>
+    D.prices.custom[key].forEach((c, i) => rows.push(`<tr><td>${esc(c.name)}${c.alts && c.alts.length ? `<div class="muted small">Alternativ: ${c.alts.map(a => esc([a.name, a.brand, a.size].filter(Boolean).join(' ') + ' ' + fmt(a.price) + ' kr')).join(' · ')}</div>` : ''}</td><td>${label}</td><td>${fmt(c.price)} ${per(c.base)}</td><td>${packTxt(c.base, c.pack)}</td><td class="muted">${c.auto ? 'natmat.se' : 'egen'}</td>
       <td><button class="icon-btn" title="Ta bort" data-act="price-del" data-list="${key}" data-i="${i}">🗑</button></td></tr>`));
   });
   [['food', 'Mat'], ['home', 'Hem']].forEach(([key, label]) => PRICES[key].forEach(([re, def, base, pack, q], i) => {
